@@ -3,6 +3,8 @@
     POST /case     {"case_id", "customer_id", "message"[, "loan_id"]}
                 -> {"case_id", "summary", "actions_taken", "trace_id"}
     GET  /healthz  -> {"ok": true}
+    GET  /docs          interactive Swagger UI (browser needs internet for the CDN assets)
+    GET  /openapi.json  OpenAPI 3 description
 
 Standard library ``http.server`` so the service starts anywhere with no install
 step. All configuration is read from the environment:
@@ -23,9 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 try:  # package import when OP-01 is on sys.path, flat import when harbour/ is
-    from . import agent
+    from . import agent, openapi
 except ImportError:  # pragma: no cover - exercised by direct script runs
     import agent  # type: ignore[no-redef]
+    import openapi  # type: ignore[no-redef]
 
 MAX_BODY_BYTES = 64 * 1024
 _BACKEND_INIT_LOCK = threading.Lock()
@@ -89,8 +92,18 @@ class HarbourHandler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------------- #
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0] == "/healthz":
+        path = self.path.split("?", 1)[0]
+        if path == "/healthz":
             self._send_json(200, {"ok": True})
+        elif path == "/openapi.json":
+            self._send_json(200, openapi.SPEC)
+        elif path == "/docs":
+            body = openapi.DOCS_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._send_json(404, {"error": "not found"})
 

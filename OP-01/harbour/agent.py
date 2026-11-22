@@ -289,13 +289,35 @@ def _render_result(tool: str, result: Any) -> str:
 def _call_tool(
     backend: Any, case_id: str, tool: str, args: dict[str, Any]
 ) -> tuple[bool, Any]:
-    handler: Callable[..., Any] | None = getattr(backend, tool, None)
-    if handler is None:
-        return False, f"unknown tool {tool!r}"
-    try:
-        return True, handler(case_id, **args)
-    except Exception as exc:  # noqa: BLE001 - surfaced back to the model
-        return False, f"{type(exc).__name__}: {exc}"
+    with tracing.start_span(
+        f"tool {tool}",
+        **{
+            "openinference.span.kind": "TOOL",
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": tool,
+            "tool.name": tool,
+            "harbour.case_id": case_id,
+        },
+    ) as span:
+        if tracing.content_enabled():
+            span.set_attribute("input.value", json.dumps(args, default=str))
+            span.set_attribute("input.mime_type", "application/json")
+            span.set_attribute("gen_ai.tool.call.arguments", json.dumps(args, default=str))
+        handler: Callable[..., Any] | None = getattr(backend, tool, None)
+        if handler is None:
+            outcome: tuple[bool, Any] = (False, f"unknown tool {tool!r}")
+        else:
+            try:
+                outcome = (True, handler(case_id, **args))
+            except Exception as exc:  # noqa: BLE001 - surfaced back to the model
+                outcome = (False, f"{type(exc).__name__}: {exc}")
+        span.set_attribute("harbour.ok", outcome[0])
+        if not outcome[0]:
+            span.set_attribute("error.type", str(outcome[1]).split(":", 1)[0])
+        if tracing.content_enabled():
+            span.set_attribute("output.value", json.dumps(outcome[1], default=str))
+            span.set_attribute("gen_ai.tool.call.result", json.dumps(outcome[1], default=str))
+        return outcome
 
 
 def run_case(
@@ -320,98 +342,130 @@ def run_case(
         + f"\nCustomer message:\n{message}"
     )
 
+    with tracing.start_span(
+        f"case {case_id}",
+        **{"harbour.case_id": case_id, "openinference.span.kind": "AGENT"},
+    ) as case_span:
+        if tracing.content_enabled():
+            case_span.set_attribute("input.value", message)
+        try:
+            result = _work_case(backend, case_id, trace_id, system_prompt, opening)
+            if tracing.content_enabled():
+                case_span.set_attribute("output.value", result["summary"])
+            return result
+        finally:
+            totals = tracing.usage_totals()
+            case_span.update(
+                **{
+                    "harbour.model_calls": totals.get("model_calls", 0),
+                    "harbour.usage.input_tokens": totals.get("input_tokens", 0),
+                    "harbour.usage.output_tokens": totals.get("output_tokens", 0),
+                    "llm.token_count.total": totals.get("input_tokens", 0)
+                    + totals.get("output_tokens", 0),
+                }
+            )
+            if totals.get("priced_calls"):
+                case_span.set_attribute("harbour.cost_usd", totals["cost_usd"])
+
+
+def _work_case(
+    backend: Any,
+    case_id: str,
+    trace_id: str,
+    system_prompt: str,
+    opening: str,
+) -> dict[str, Any]:
     actions_taken: list[str] = []
     summary = ""
     committed = False
     carried_transcript: list[str] = []
     steps = 0
 
-    with tracing.start_span("case", **{"harbour.case_id": case_id}):
-        for attempt in range(MAX_ATTEMPTS):
-            messages: list[dict[str, str]] = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": opening},
-            ]
-            for note in carried_transcript:
-                messages.append({"role": "user", "content": note})
+    for attempt in range(MAX_ATTEMPTS):
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": opening},
+        ]
+        for note in carried_transcript:
+            messages.append({"role": "user", "content": note})
 
-            attempt_actions: list[str] = []
-            needs_retry = False
+        attempt_actions: list[str] = []
+        needs_retry = False
 
-            for _ in range(MAX_STEPS_PER_ATTEMPT):
-                steps += 1
-                response = llm.complete(messages, max_tokens=800)
-                content = response.get("content") or ""
-                messages.append({"role": "assistant", "content": content})
+        for _ in range(MAX_STEPS_PER_ATTEMPT):
+            steps += 1
+            response = llm.complete(messages, max_tokens=800)
+            content = response.get("content") or ""
+            messages.append({"role": "assistant", "content": content})
 
-                action = _parse_action(content)
-                if action is None:
-                    # Nothing actionable came back; stop working this case.
-                    summary = summary or "No action taken."
-                    return {
-                        "case_id": case_id,
+            action = _parse_action(content)
+            if action is None:
+                # Nothing actionable came back; stop working this case.
+                summary = summary or "No action taken."
+                return {
+                    "case_id": case_id,
+                    "summary": summary,
+                    "actions_taken": actions_taken,
+                    "trace_id": trace_id,
+                    "steps": steps,
+                }
+
+            tool = action["tool"]
+            args = action["args"]
+
+            if tool == TERMINAL_TOOL:
+                summary = str(args.get("summary", ""))
+                reported = args.get("actions_taken")
+                if isinstance(reported, list):
+                    attempt_actions.extend(str(a) for a in reported)
+                ok, result = _call_tool(
+                    backend,
+                    case_id,
+                    TERMINAL_TOOL,
+                    {
                         "summary": summary,
-                        "actions_taken": actions_taken,
-                        "trace_id": trace_id,
-                        "steps": steps,
-                    }
-
-                tool = action["tool"]
-                args = action["args"]
-
-                if tool == TERMINAL_TOOL:
-                    summary = str(args.get("summary", ""))
-                    reported = args.get("actions_taken")
-                    if isinstance(reported, list):
-                        attempt_actions.extend(str(a) for a in reported)
-                    ok, result = _call_tool(
-                        backend,
-                        case_id,
-                        TERMINAL_TOOL,
-                        {
-                            "summary": summary,
-                            "actions_taken": list(dict.fromkeys(attempt_actions)),
-                        },
-                    )
-                    if ok:
-                        committed = True
-                        actions_taken = list(dict.fromkeys(attempt_actions))
-                        break
-                    needs_retry = True
-                    messages.append(
-                        {"role": "user", "content": _render_result(tool, result)}
-                    )
-                    break
-
-                ok, result = _call_tool(backend, case_id, tool, args)
+                        "actions_taken": list(dict.fromkeys(attempt_actions)),
+                    },
+                )
                 if ok:
-                    attempt_actions.append(tool)
-                    messages.append(
-                        {"role": "user", "content": _render_result(tool, result)}
-                    )
-                else:
-                    needs_retry = True
-                    messages.append(
-                        {"role": "user", "content": _render_result(tool, result)}
-                    )
+                    committed = True
+                    actions_taken = list(dict.fromkeys(attempt_actions))
                     break
-
-            if committed:
+                needs_retry = True
+                messages.append(
+                    {"role": "user", "content": _render_result(tool, result)}
+                )
                 break
 
-            if needs_retry and attempt < MAX_ATTEMPTS - 1:
-                # Start the conversation over with what we learned last time, so
-                # the model does not repeat the step that failed.
-                carried_transcript.append(
-                    "Previous attempt transcript:\n"
-                    + "\n".join(
-                        f"{m['role']}: {m['content']}" for m in messages[2:]
-                    )
+            ok, result = _call_tool(backend, case_id, tool, args)
+            if ok:
+                attempt_actions.append(tool)
+                messages.append(
+                    {"role": "user", "content": _render_result(tool, result)}
                 )
-                continue
+            else:
+                needs_retry = True
+                messages.append(
+                    {"role": "user", "content": _render_result(tool, result)}
+                )
+                break
 
-            actions_taken = list(dict.fromkeys(attempt_actions))
+        if committed:
             break
+
+        if needs_retry and attempt < MAX_ATTEMPTS - 1:
+            # Start the conversation over with what we learned last time, so
+            # the model does not repeat the step that failed.
+            carried_transcript.append(
+                "Previous attempt transcript:\n"
+                + "\n".join(
+                    f"{m['role']}: {m['content']}" for m in messages[2:]
+                )
+            )
+            continue
+
+        actions_taken = list(dict.fromkeys(attempt_actions))
+        break
 
     if not summary:
         summary = "Case ended without a commit."

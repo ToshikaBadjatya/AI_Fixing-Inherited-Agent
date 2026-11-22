@@ -1,0 +1,10 @@
+# Optional: OTLP export of traces (contract collector and/or Phoenix).
+# Harbour runs without these; spans then go only to the local JSONL file.
+opentelemetry-sdk>=1.25
+opentelemetry-exporter-otlp-proto-http>=1.25
+
+# Optional: local trace viewer (needs Python 3.10+). Run with `phoenix serve`.
+# arize-phoenix>=8
+
+# Dev
+pytest>=8.0

@@ -11,6 +11,8 @@ Environment:
     LLM_FAKE           set to "1" to run fully offline against canned replies
     LLM_TIMEOUT        per-request socket timeout in seconds (default 60)
     LLM_MAX_RETRIES    attempts on 429/5xx before giving up (default 4)
+    LLM_REASONING_EFFORT  optional; sent as ``reasoning_effort`` when set
+                          (``none`` switches off Qwen3 thinking on Ollama)
 
 Two wire quirks are deliberate and must not be "cleaned up":
 
@@ -62,6 +64,36 @@ def _extra_headers() -> dict[str, str]:
     return {str(k): str(v) for k, v in parsed.items()}
 
 
+def _otel_input_messages(messages: list) -> str:
+    """OTel GenAI ``gen_ai.input.messages`` JSON (system turns go in system_instructions)."""
+    out = [
+        {"role": m.get("role"), "parts": [{"type": "text", "content": str(m.get("content") or "")}]}
+        for m in messages
+        if m.get("role") != "system"
+    ]
+    return json.dumps(out)
+
+
+def _otel_output_messages(result: dict) -> str:
+    """OTel GenAI ``gen_ai.output.messages`` JSON for one completion."""
+    parts: list[dict] = []
+    if result.get("content"):
+        parts.append({"type": "text", "content": result["content"]})
+    for call in result.get("tool_calls") or []:
+        fn = call.get("function", call) if isinstance(call, dict) else {}
+        parts.append(
+            {
+                "type": "tool_call",
+                "id": call.get("id") if isinstance(call, dict) else None,
+                "name": fn.get("name"),
+                "arguments": fn.get("arguments"),
+            }
+        )
+    return json.dumps(
+        [{"role": "assistant", "parts": parts, "finish_reason": result.get("finish_reason", "stop")}]
+    )
+
+
 def complete(
     messages: list[dict],
     *,
@@ -76,28 +108,64 @@ def complete(
     model = _model()
     with tracing.start_span(
         f"chat {model}",
+        kind="client",
         **{
-            "gen_ai.system": "openai",
+            "gen_ai.provider.name": "openai",
             "gen_ai.operation.name": "chat",
             "gen_ai.request.model": model,
             "gen_ai.request.max_tokens": max_tokens,
             "harbour.case_id": tracing.current_case_id(),
+            "openinference.span.kind": "LLM",
+            "llm.model_name": model,
+            "llm.provider": "openai",
         },
     ) as span:
+        if tracing.content_enabled():
+            # Phoenix's Input/Output columns read these two; show the latest turn.
+            if messages:
+                span.set_attribute("input.value", str(messages[-1].get("content") or ""))
+            span.set_attribute("gen_ai.input.messages", _otel_input_messages(messages))
+            system = [str(m.get("content") or "") for m in messages if m.get("role") == "system"]
+            if system:
+                span.set_attribute(
+                    "gen_ai.system_instructions",
+                    json.dumps([{"type": "text", "content": t} for t in system]),
+                )
+            for i, message in enumerate(messages):
+                span.set_attribute(f"llm.input_messages.{i}.message.role", str(message.get("role")))
+                span.set_attribute(
+                    f"llm.input_messages.{i}.message.content", str(message.get("content") or "")
+                )
         if os.environ.get("LLM_FAKE") == "1":
             result = _fake_completion(messages, max_tokens=max_tokens, tools=tools)
         else:
             result = _live_completion(messages, max_tokens=max_tokens, tools=tools)
 
         usage = result["usage"]
+        input_tokens = usage.get("input_tokens", 0)
+        output_tokens = usage.get("output_tokens", 0)
+        response_model = result.get("model", model)
+        cost, nominal = tracing.price_call(response_model, input_tokens, output_tokens)
         span.update(
             **{
-                "gen_ai.usage.input_tokens": usage.get("input_tokens", 0),
-                "gen_ai.usage.output_tokens": usage.get("output_tokens", 0),
-                "gen_ai.response.model": result.get("model", model),
+                "gen_ai.usage.input_tokens": input_tokens,
+                "gen_ai.usage.output_tokens": output_tokens,
+                "gen_ai.response.model": response_model,
                 "gen_ai.response.finish_reasons": [result.get("finish_reason", "stop")],
+                "llm.token_count.prompt": input_tokens,
+                "llm.token_count.completion": output_tokens,
+                "llm.token_count.total": input_tokens + output_tokens,
             }
         )
+        if cost is not None:
+            span.set_attribute("gen_ai.usage.cost_usd", cost)
+            span.set_attribute("harbour.cost_is_nominal", nominal)
+        tracing.add_usage(input_tokens, output_tokens, cost)
+        if tracing.content_enabled():
+            span.set_attribute("llm.output_messages.0.message.role", "assistant")
+            span.set_attribute("llm.output_messages.0.message.content", result.get("content", ""))
+            span.set_attribute("output.value", result.get("content", ""))
+            span.set_attribute("gen_ai.output.messages", _otel_output_messages(result))
         return result
 
 
@@ -121,6 +189,11 @@ def _live_completion(
     }
     if tools:
         payload["tools"] = tools
+    # Opt-in only: OpenAI's non-reasoning models reject this field, Ollama's
+    # Qwen3 uses it to switch thinking off ("none").
+    reasoning_effort = os.environ.get("LLM_REASONING_EFFORT", "").strip()
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     # No "temperature" key. Any value, including 1, is rejected with a 400.
 
     headers = {"Content-Type": "application/json"}
