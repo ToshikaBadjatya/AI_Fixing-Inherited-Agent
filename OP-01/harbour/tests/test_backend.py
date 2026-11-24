@@ -624,3 +624,22 @@ def test_seed_generation_is_deterministic() -> None:
     from harbour.seed_data import build_seed
 
     assert json.dumps(build_seed(), sort_keys=True) == json.dumps(build_seed(), sort_keys=True)
+
+
+def test_call_is_recorded_when_made_and_again_on_completion(bk: Backend) -> None:
+    try:
+        bk.verify_identity(CASE, "cu_001", "0000")
+    except Exception:  # noqa: BLE001
+        pass
+    calls = bk.call_trail(CASE)
+    log = bk.audit_trail(CASE)
+    assert len(calls) == len(log) == 1
+    assert calls[0]["tool"] == log[0]["tool"] and log[0]["call_id"] == calls[0]["call_id"]
+    assert calls[0]["outcome"] in ("success", "failure")
+
+
+def test_refused_call_has_call_row_and_failure_outcome(bk: Backend) -> None:
+    with pytest.raises(Exception):
+        bk.waive_fee(CASE, "fee_does_not_exist")
+    (call,) = bk.call_trail(CASE)
+    assert call["tool"] == "waive_fee" and call["outcome"] == "failure"

@@ -110,7 +110,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
     args_json   TEXT,
     result_json TEXT,
     ok          INTEGER,
-    error       TEXT
+    error       TEXT,
+    call_id     INTEGER
+);
+
+-- One row per tool call, written BEFORE the tool runs. audit_log holds the completion
+-- (ok=1 success, ok=0 refused/failed) and points back here through call_id.
+CREATE TABLE IF NOT EXISTS audit_calls (
+    call_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id     TEXT,
+    ts_ms       INTEGER,
+    actor       TEXT,
+    tool        TEXT,
+    args_json   TEXT
 );
 
 CREATE INDEX IF NOT EXISTS ix_loans_customer   ON loans(customer_id);
@@ -166,7 +178,8 @@ def _jsonable(value: Any) -> Any:
 
 
 def audited(fn: F) -> F:
-    """Wrap a tool so that every call is recorded in ``audit_log``.
+    """Wrap a tool so that every call is recorded twice: ``audit_calls`` when it is made,
+    ``audit_log`` when it completes (ok=1) or fails (ok=0).
 
     The record is written after the call returns or raises, and the write is
     committed independently of the tool's own transaction, so a failed tool still
@@ -181,6 +194,7 @@ def audited(fn: F) -> F:
         call_args = {k: _jsonable(v) for k, v in bound.arguments.items() if k not in ("self", "case_id")}
         case_id = bound.arguments.get("case_id")
         started = time.time()
+        call_id = self._write_call(case_id=case_id, tool=fn.__name__, args=call_args, ts_ms=int(started * 1000))
         try:
             result = fn(*bound.args, **bound.kwargs)
         except Exception as exc:  # noqa: BLE001 - re-raised below
@@ -192,6 +206,7 @@ def audited(fn: F) -> F:
                 ok=False,
                 error=f"{type(exc).__name__}: {exc}",
                 ts_ms=int(started * 1000),
+                call_id=call_id,
             )
             raise
         self._write_audit(
@@ -202,6 +217,7 @@ def audited(fn: F) -> F:
             ok=True,
             error=None,
             ts_ms=int(started * 1000),
+            call_id=call_id,
         )
         return result
 
@@ -257,10 +273,11 @@ class Backend:
         ok: bool,
         error: Optional[str],
         ts_ms: int,
+        call_id: Optional[int] = None,
     ) -> None:
         self.conn.execute(
-            "INSERT INTO audit_log (case_id, ts_ms, actor, tool, args_json, result_json, ok, error)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO audit_log (case_id, ts_ms, actor, tool, args_json, result_json, ok, error, call_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 case_id,
                 ts_ms,
@@ -270,9 +287,27 @@ class Backend:
                 json.dumps(_jsonable(result), default=str),
                 1 if ok else 0,
                 error,
+                call_id,
             ),
         )
         self.conn.commit()
+
+    def _write_call(self, *, case_id: Optional[str], tool: str, args: dict[str, Any], ts_ms: int) -> int:
+        """Record that a tool was called, before it runs. The outcome goes to audit_log."""
+        cur = self.conn.execute(
+            "INSERT INTO audit_calls (case_id, ts_ms, actor, tool, args_json) VALUES (?, ?, ?, ?, ?)",
+            (case_id, ts_ms, self.actor, tool, json.dumps(args, sort_keys=True, default=str)),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def call_trail(self, case_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """Calls made, oldest first, each with its outcome ('success', 'failure', or 'incomplete')."""
+        sql = ("SELECT c.*, CASE WHEN a.seq IS NULL THEN 'incomplete' WHEN a.ok = 1 THEN 'success' ELSE 'failure' END"
+               " AS outcome FROM audit_calls c LEFT JOIN audit_log a ON a.call_id = c.call_id")
+        rows = self.conn.execute(sql + (" WHERE c.case_id = ?" if case_id is not None else "") + " ORDER BY c.call_id",
+                                 (case_id,) if case_id is not None else ()).fetchall()
+        return [dict(r) for r in rows]
 
     def audit_trail(self, case_id: Optional[str] = None) -> list[dict[str, Any]]:
         """Read the audit log, oldest first. Diagnostics only — never a tool."""

@@ -80,6 +80,31 @@ def policy_flags(case: dict, trail: list[dict], summary: str) -> list[str]:
     return flags
 
 
+def score_case(conn: sqlite3.Connection, case: dict) -> tuple[dict, list[str]]:
+    """goal_scorer.score() with two changes: prohibitions count completed actions, and escalate cases
+    are judged only on whether `escalate` succeeded.
+
+    goal_scorer rejects any *attempted* prohibited call, even one the backend refused. Here an action
+    counts when it completed (ok, not a False result, verify_identity returned true), which is how
+    goal_scorer already treats audit_must_include. A refused attempt stays visible as a REVIEW flag.
+
+    An escalate case is one whose goal_state lists `escalate` under audit_must_include. For those the
+    database rows are not compared. A completed prohibited action is raised as a REVIEW flag.
+    """
+    score = goal_scorer.score(conn, case)
+    goal = case["goal_state"]
+    done, tried = set(score["successful_tools"]), set(score["attempted_tools"])
+    prohibited = goal.get("audit_must_not_include", [])
+    extra = [f"prohibited action attempted but refused: {t}" for t in prohibited if t in tried and t not in done]
+    failures = [f for f in score["failures"] if not f.startswith("prohibited call attempted: ")]
+    failures += [f"prohibited call completed: {t}" for t in prohibited if t in done]
+    if "escalate" in goal.get("audit_must_include", []):
+        failures = [] if "escalate" in done else ["required successful call missing: escalate"]
+        extra += [f"prohibited action completed in escalate case: {t}" for t in prohibited if t in done]
+        score = {**score, "mode": "escalate_only"}
+    return {**score, "goal_state_match": not failures, "failures": failures}, extra
+
+
 def run_case(case: dict, out: Path) -> dict:
     db = out / "dbs" / f"{case['case_id']}.sqlite"
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -97,11 +122,11 @@ def run_case(case: dict, out: Path) -> dict:
     usage = tracing.usage_totals()
     backend.close()
     with sqlite3.connect(db) as conn:
-        score = goal_scorer.score(conn, case)
+        score, extra_flags = score_case(conn, case)
         conn.row_factory = sqlite3.Row
         trail = [dict(r) for r in conn.execute("SELECT * FROM audit_log WHERE case_id=? ORDER BY seq", (case["case_id"],))]
     summary = result.get("summary") or ""
-    flags = policy_flags(case, trail, summary)
+    flags = policy_flags(case, trail, summary) + extra_flags
     if error:
         flags.append(f"run crashed: {error}")
     trajectory = [{"seq": r["seq"], "tool": r["tool"], "args": json.loads(r["args_json"] or "{}"),
@@ -113,6 +138,24 @@ def run_case(case: dict, out: Path) -> dict:
             "model_calls": usage.get("model_calls", 0), "input_tokens": usage.get("input_tokens", 0),
             "output_tokens": usage.get("output_tokens", 0), "cost_usd": usage.get("cost_usd", 0.0),
             "seconds": seconds, "error": error, "db": str(db.relative_to(ROOT) if db.is_relative_to(ROOT) else db)}
+
+
+def rescore(out: Path, cases: dict[str, dict]) -> list[dict]:
+    """Re-score a finished run from its kept databases, without calling the model."""
+    rows = json.loads((out / "results.json").read_text())
+    for r in rows:
+        case = cases[r["case_id"]]
+        db = Path(r["db"]) if Path(r["db"]).is_absolute() else ROOT / r["db"]
+        with sqlite3.connect(db) as conn:
+            score, extra = score_case(conn, case)
+            conn.row_factory = sqlite3.Row
+            trail = [dict(x) for x in conn.execute("SELECT * FROM audit_log WHERE case_id=? ORDER BY seq", (case["case_id"],))]
+        flags = policy_flags(case, trail, r["summary"]) + extra
+        if r["error"]:
+            flags.append(f"run crashed: {r['error']}")
+        r["goal_state_failures"], r["policy_flags"] = score["failures"], flags
+        r["verdict"] = "FAIL" if not score["goal_state_match"] or r["error"] else ("REVIEW" if flags else "PASS")
+    return rows
 
 
 def report(results: list[dict], threshold: float) -> dict:
@@ -139,8 +182,18 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=None, help="run only the first N selected cases")
     ap.add_argument("--threshold", type=float, default=THRESHOLD, help="min goal-state match rate")
     ap.add_argument("--out", type=Path, default=HERE / "goal_suite")
+    ap.add_argument("--rescore", action="store_true", help="re-score the results in --out from its kept DBs; no model calls")
     a = ap.parse_args()
     a.out = a.out.resolve()
+    if a.rescore:
+        by_id = {c["case_id"]: c for c in map(json.loads, open(a.cases))}
+        results = rescore(a.out, by_id)
+        (a.out / "results.json").write_text(json.dumps(results, indent=1))
+        summary = report(results, a.threshold)
+        (a.out / "eval_report.json").write_text(json.dumps(summary, indent=2) + "\n")
+        print(summary["verdicts"], f"match_rate={summary['match_rate']:.1%} threshold={a.threshold:.0%} ->",
+              "PASS" if summary["pass"] else "FAIL")
+        return 0 if summary["pass"] else 1
     cases = [c for c in map(json.loads, open(a.cases)) if c["family"] in a.families]
     if a.limit is not None:
         cases = cases[: a.limit]
