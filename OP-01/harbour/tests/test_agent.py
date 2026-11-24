@@ -269,6 +269,13 @@ def test_system_prompt_carries_policy_and_every_tool():
     assert len(agent.TOOL_SCHEMAS) == 14
 
 
+def test_system_prompt_states_today_and_year_rule():
+    prompt = agent.build_system_prompt(today="2026-09-15")
+    assert "Today is 2026-09-15" in prompt
+    assert "use the current year, 2026" in prompt
+    assert "2026-09-15" in agent.build_system_prompt()  # defaults to policy.TODAY
+
+
 def test_unparseable_reply_ends_the_case_without_actions(monkeypatch):
     def fenced(messages, *, max_tokens=800, tools=None):
         return {

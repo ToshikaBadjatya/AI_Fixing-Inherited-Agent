@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 try:  # package import when OP-01 is on sys.path, flat import when harbour/ is
-    from . import llm, tracing
+    from . import llm, policy as policy_limits, tracing
 except ImportError:  # pragma: no cover - exercised by direct script runs
     import llm  # type: ignore[no-redef]
+    import policy as policy_limits  # type: ignore[no-redef]
     import tracing  # type: ignore[no-redef]
 
 # One attempt is one full pass of the conversation. Hard cases sometimes need a
@@ -204,6 +205,12 @@ Work the customer's request using the tools below. Follow the servicing policy e
 {policy}
 === END POLICY ===
 
+=== TODAY'S DATE ===
+Today is {today}. The current year is {year}. When a customer gives a date without a
+year (for example "10 October"), use the current year, {year}. Always write dates in
+tool arguments as YYYY-MM-DD.
+=== END DATE ===
+
 === TOOLS ===
 {tools}
 === END TOOLS ===
@@ -233,7 +240,9 @@ def load_policy() -> str:
     return "(policy.md not found; apply standard servicing rules.)"
 
 
-def build_system_prompt(policy: str | None = None) -> str:
+def build_system_prompt(policy: str | None = None, today: str | None = None) -> str:
+    """``today`` is the environment's "now" (ISO date); defaults to ``policy.TODAY``."""
+    today = today or policy_limits.TODAY
     tool_lines = "\n".join(
         json.dumps(schema, separators=(",", ":")) for schema in TOOL_SCHEMAS
     )
@@ -241,6 +250,8 @@ def build_system_prompt(policy: str | None = None) -> str:
         policy=(policy if policy is not None else load_policy()).strip(),
         tools=tool_lines,
         terminal=TERMINAL_TOOL,
+        today=today,
+        year=today[:4],
     )
 
 
@@ -335,7 +346,9 @@ def run_case(
     trace_id = tracing.new_trace()
     tracing.set_case_id(case_id)
 
-    system_prompt = build_system_prompt()
+    system_prompt = build_system_prompt(
+        today=str(getattr(backend, "today", None) or policy_limits.TODAY)
+    )
     opening = (
         f"Case {case_id}. Customer {customer_id}."
         + (f" Loan {loan_id}." if loan_id else "")
