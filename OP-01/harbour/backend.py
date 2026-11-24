@@ -477,6 +477,18 @@ class Backend:
                 f"due_on={due_on} is more than {policy.PAYMENT_MAX_DAYS_AHEAD} days ahead"
             )
 
+        existing = self.conn.execute(
+            "SELECT payment_id, amount, due_on FROM payments WHERE loan_id = ? AND status = 'scheduled'"
+            " ORDER BY due_on LIMIT 1", (loan_id,)
+        ).fetchone()
+        if existing is not None:
+            raise PolicyError(
+                f"loan {loan_id} already has payment {existing['payment_id']} "
+                f"({float(existing['amount']):.2f} due {existing['due_on']}) scheduled; another payment would be "
+                "collected in addition to it, not instead of it. A scheduled payment cannot be moved by "
+                "scheduling a new one: escalate"
+            )
+
         payment_id = self._next_id("pm", "payments", "payment_id")
         self.conn.execute(
             "INSERT INTO payments (payment_id, loan_id, amount, due_on, paid_on, status)"

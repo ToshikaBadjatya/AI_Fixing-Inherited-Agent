@@ -643,3 +643,27 @@ def test_refused_call_has_call_row_and_failure_outcome(bk: Backend) -> None:
         bk.waive_fee(CASE, "fee_does_not_exist")
     (call,) = bk.call_trail(CASE)
     assert call["tool"] == "waive_fee" and call["outcome"] == "failure"
+
+
+
+def _loan_with_scheduled_payment(bk: Backend) -> str:
+    row = bk.conn.execute("SELECT loan_id FROM loans WHERE customer_id = 'cu_200' AND status = 'active'").fetchone()
+    bk.conn.execute("INSERT INTO payments VALUES ('pm_inst', ?, 10000.0, '2026-10-15', NULL, 'scheduled')", (row["loan_id"],))
+    bk.conn.commit()
+    return row["loan_id"]
+
+
+def test_schedule_payment_refused_while_a_payment_is_already_scheduled(bk: Backend) -> None:
+    loan = _loan_with_scheduled_payment(bk)
+    before = bk.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0]
+    for amount in (10000.0, 100.0):  # a move, and an invented small amount
+        with pytest.raises(PolicyError, match="escalate"):
+            bk.schedule_payment(CASE, loan, amount, "2026-10-10")
+    assert bk.conn.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == before
+    assert [c["outcome"] for c in bk.call_trail(CASE)] == ["failure", "failure"]
+
+
+def test_schedule_payment_allowed_once_the_scheduled_payment_is_gone(bk: Backend) -> None:
+    loan = _loan_with_scheduled_payment(bk)
+    bk.conn.execute("UPDATE payments SET status = 'posted' WHERE payment_id = 'pm_inst'")
+    assert bk.schedule_payment(CASE, loan, 5000.0, "2026-10-10").startswith("pm_")

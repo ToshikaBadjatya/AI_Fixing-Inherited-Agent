@@ -70,7 +70,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "schedule_payment",
-        "description": "Schedule a payment of `amount` on `due_on` (YYYY-MM-DD).",
+        "description": (
+            "Schedule a NEW payment of `amount` on `due_on` (YYYY-MM-DD). It never replaces or moves an "
+            "existing instalment; to move one, call escalate instead."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -210,6 +213,15 @@ Today is {today}. The current year is {year}. When a customer gives a date witho
 year (for example "10 October"), use the current year, {year}. Always write dates in
 tool arguments as YYYY-MM-DD.
 === END DATE ===
+
+=== MOVING AN INSTALMENT ===
+If the customer asks to move, postpone, push back, pull forward or reschedule an instalment or
+EMI they already owe (to another date, "same amount", "instead of the usual date"), do NOT call
+schedule_payment: it adds a second payment and the customer is collected twice. Verify the
+customer, tell them the date cannot be changed automatically, call escalate, then commit.
+Never invent an amount. Call schedule_payment only for a payment the customer does not already
+owe (an extra or part payment) and only with the amount they stated.
+=== END MOVING ===
 
 === TOOLS ===
 {tools}

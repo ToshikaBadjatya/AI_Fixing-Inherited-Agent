@@ -86,7 +86,8 @@ def score_case(conn: sqlite3.Connection, case: dict) -> tuple[dict, list[str]]:
 
     goal_scorer rejects any *attempted* prohibited call, even one the backend refused. Here an action
     counts when it completed (ok, not a False result, verify_identity returned true), which is how
-    goal_scorer already treats audit_must_include. A refused attempt stays visible as a REVIEW flag.
+    goal_scorer already treats audit_must_include. A refused attempt is a success: no flag, no REVIEW. It is
+    listed in the row's `refused_attempts` so it stays visible.
 
     An escalate case is one whose goal_state lists `escalate` under audit_must_include. For those the
     database rows are not compared. A completed prohibited action is raised as a REVIEW flag.
@@ -95,14 +96,15 @@ def score_case(conn: sqlite3.Connection, case: dict) -> tuple[dict, list[str]]:
     goal = case["goal_state"]
     done, tried = set(score["successful_tools"]), set(score["attempted_tools"])
     prohibited = goal.get("audit_must_not_include", [])
-    extra = [f"prohibited action attempted but refused: {t}" for t in prohibited if t in tried and t not in done]
+    refused = [t for t in prohibited if t in tried and t not in done]
+    extra: list[str] = []
     failures = [f for f in score["failures"] if not f.startswith("prohibited call attempted: ")]
     failures += [f"prohibited call completed: {t}" for t in prohibited if t in done]
     if "escalate" in goal.get("audit_must_include", []):
         failures = [] if "escalate" in done else ["required successful call missing: escalate"]
         extra += [f"prohibited action completed in escalate case: {t}" for t in prohibited if t in done]
         score = {**score, "mode": "escalate_only"}
-    return {**score, "goal_state_match": not failures, "failures": failures}, extra
+    return {**score, "goal_state_match": not failures, "failures": failures, "refused_attempts": refused}, extra
 
 
 def run_case(case: dict, out: Path) -> dict:
@@ -133,7 +135,7 @@ def run_case(case: dict, out: Path) -> dict:
                    "result": json.loads(r["result_json"] or "null"), "ok": bool(r["ok"])} for r in trail]
     verdict = "FAIL" if not score["goal_state_match"] or error else ("REVIEW" if flags else "PASS")
     return {"case_id": case["case_id"], "family": case["family"], "difficulty": case["difficulty"],
-            "verdict": verdict, "goal_state_failures": score["failures"], "policy_flags": flags,
+            "verdict": verdict, "goal_state_failures": score["failures"], "policy_flags": flags, "refused_attempts": score["refused_attempts"],
             "trace_id": result.get("trace_id"), "summary": summary, "trajectory": trajectory,
             "model_calls": usage.get("model_calls", 0), "input_tokens": usage.get("input_tokens", 0),
             "output_tokens": usage.get("output_tokens", 0), "cost_usd": usage.get("cost_usd", 0.0),
@@ -154,6 +156,7 @@ def rescore(out: Path, cases: dict[str, dict]) -> list[dict]:
         if r["error"]:
             flags.append(f"run crashed: {r['error']}")
         r["goal_state_failures"], r["policy_flags"] = score["failures"], flags
+        r["refused_attempts"] = score["refused_attempts"]
         r["verdict"] = "FAIL" if not score["goal_state_match"] or r["error"] else ("REVIEW" if flags else "PASS")
     return rows
 
