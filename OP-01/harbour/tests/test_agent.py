@@ -276,7 +276,7 @@ def test_system_prompt_states_today_and_year_rule():
     assert "2026-09-15" in agent.build_system_prompt()  # defaults to policy.TODAY
 
 
-def test_unparseable_reply_ends_the_case_without_actions(monkeypatch):
+def test_unparseable_reply_escalates_instead_of_ending_silently(monkeypatch):
     def fenced(messages, *, max_tokens=800, tools=None):
         return {
             "content": '```json\n{"tool": "lookup_loan", "args": {"loan_id": "ln_014"}}\n```',
@@ -288,8 +288,9 @@ def test_unparseable_reply_ends_the_case_without_actions(monkeypatch):
     backend = StubBackend()
     result = agent.run_case(backend, "c_0003", "cu_014", FEE_CASE, loan_id="ln_014")
 
-    assert backend.tools_called == []
-    assert result["actions_taken"] == []
+    # A fenced reply is not an allowed action, so the harness escalates and commits itself.
+    assert backend.tools_called == ["escalate", "commit"]
+    assert result["actions_taken"] == ["escalate"]
 
 
 # --------------------------------------------------------------------------- #
