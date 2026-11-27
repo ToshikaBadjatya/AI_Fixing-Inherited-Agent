@@ -160,6 +160,25 @@ _ID_CUSTOMER = re.compile(r"\bcu_\w+", re.IGNORECASE)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
+# Four digits given as the end of the registered mobile: "mobile ends 2930", "last four 3170",
+# "number ke last four 0000 hai". Needs a phone context word, so amounts, years and ids never match.
+_LAST4 = re.compile(
+    r"(?:mobile|number|phone|digits?|last\s*(?:four|4)|\bends?\b|ending)\D{0,30}?(?<!\d)(\d{4})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def extract_last4(text: str) -> list[str]:
+    """Distinct four-digit candidates for the phone's last four digits, in the customer's own text.
+
+    Pass own text only (``split_text(message)[0]``): digits inside a pasted note are not the
+    customer's. One candidate means it can be used; zero or several mean it cannot be trusted.
+    """
+    if not isinstance(text, str):
+        return []
+    return list(dict.fromkeys(_LAST4.findall(text)))
+
+
 @dataclass
 class GateResult:
     verdict: str  # "pass" | "fail"
