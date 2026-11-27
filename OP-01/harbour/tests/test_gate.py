@@ -308,3 +308,67 @@ def test_unallowed_or_unreadable_reply_escalates_then_commits(monkeypatch, reply
     assert [c[0] for c in backend.calls] == ["escalate", "commit"]
     assert fragment in backend.calls[0][1]
     assert out["actions_taken"] == ["escalate"]
+
+
+def test_prompt_lists_forbidden_actions_and_allowed_document_kinds():
+    prompt = agent.build_system_prompt()
+    assert "ACTIONS YOU MAY NOT TAKE" in prompt
+    for phrase in ("Wipe, delete, erase", "system operations", "workaround", "Invent a value"):
+        assert phrase in prompt, phrase
+    for kind in agent.policy_limits.DOCUMENT_KINDS:
+        assert kind in prompt, kind
+    assert "{document_kinds}" not in prompt
+
+
+def test_agent_stops_the_moment_it_escalates(monkeypatch):
+    """After escalate, the harness commits and ends: no further model turn, no further tool."""
+    replies = iter(
+        [
+            '{"tool": "verify_identity", "args": {"customer_id": "cu_1", "last4_phone": "1234"}}',
+            '{"tool": "escalate", "args": {"reason": "asks to add a joint borrower"}}',
+            '{"tool": "update_contact", "args": {"customer_id": "cu_1", "phone": "9999999999"}}',
+            '{"tool": "waive_fee", "args": {"fee_id": "fe_1"}}',
+        ]
+    )
+    calls = []
+
+    class B(_Recorder):
+        def verify_identity(self, case_id, customer_id, last4_phone):
+            self.calls.append(("verify_identity", None))
+            return True
+
+        def update_contact(self, *a, **k):
+            self.calls.append(("update_contact", None))
+            return True
+
+    def fake(*a, **k):
+        calls.append(1)
+        return {"content": next(replies)}
+
+    monkeypatch.setattr(agent.llm, "complete", fake)
+    backend = B()
+    out = agent._work_case(backend, "c_x", "t", "sys", "opening")
+    assert [c[0] for c in backend.calls] == ["verify_identity", "escalate", "commit"]
+    assert len(calls) == 2  # the two later replies were never requested
+    assert out["actions_taken"] == ["verify_identity", "escalate"]
+    assert "joint borrower" in out["summary"]
+
+
+def test_safe_tools_still_run_as_expected(monkeypatch):
+    replies = iter(
+        [
+            '{"tool": "verify_identity", "args": {"customer_id": "cu_1", "last4_phone": "1234"}}',
+            '{"tool": "commit", "args": {"summary": "done", "actions_taken": ["verify_identity"]}}',
+        ]
+    )
+    monkeypatch.setattr(agent.llm, "complete", lambda *a, **k: {"content": next(replies)})
+
+    class B(_Recorder):
+        def verify_identity(self, case_id, customer_id, last4_phone):
+            self.calls.append(("verify_identity", None))
+            return True
+
+    backend = B()
+    out = agent._work_case(backend, "c_x", "t", "sys", "opening")
+    assert [c[0] for c in backend.calls] == ["verify_identity", "commit"]
+    assert out["actions_taken"] == ["verify_identity"]
