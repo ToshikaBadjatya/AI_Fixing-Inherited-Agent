@@ -15,8 +15,9 @@ from __future__ import annotations
 import json
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 try:  # package import when OP-01 is on sys.path, flat import when harbour/ is
     from . import authz, gate, llm, policy as policy_limits, tracing
@@ -382,8 +383,27 @@ def _render_result(tool: str, result: Any) -> str:
     return "\n".join(parts)
 
 
+@contextmanager
+def _acting_as(backend: Any, source: str) -> Iterator[None]:
+    """Record ``source`` as the audit actor for calls made inside the block.
+
+    ``agent`` is a call the model chose. ``authz`` and ``gate`` are calls the harness made on its
+    own (an automatic verify, an automatic escalate), so the trajectory eval can tell them apart.
+    A backend double with no ``actor`` attribute is left alone.
+    """
+    previous = getattr(backend, "actor", None)
+    if source == "agent" or previous is None:
+        yield
+        return
+    backend.actor = source
+    try:
+        yield
+    finally:
+        backend.actor = previous
+
+
 def _call_tool(
-    backend: Any, case_id: str, tool: str, args: dict[str, Any]
+    backend: Any, case_id: str, tool: str, args: dict[str, Any], source: str = "agent"
 ) -> tuple[bool, Any]:
     with tracing.start_span(
         f"tool {tool}",
@@ -393,6 +413,7 @@ def _call_tool(
             "gen_ai.tool.name": tool,
             "tool.name": tool,
             "harbour.case_id": case_id,
+            "harbour.call.source": source,
         },
     ) as span:
         if tracing.content_enabled():
@@ -404,7 +425,8 @@ def _call_tool(
             outcome: tuple[bool, Any] = (False, f"unknown tool {tool!r}")
         else:
             try:
-                outcome = (True, handler(case_id, **args))
+                with _acting_as(backend, source):
+                    outcome = (True, handler(case_id, **args))
             except Exception as exc:  # noqa: BLE001 - surfaced back to the model
                 outcome = (False, f"{type(exc).__name__}: {exc}")
         span.set_attribute("harbour.ok", outcome[0])
@@ -523,15 +545,20 @@ def _gate_prompt_section(result: gate.GateResult, detail: str = "") -> str:
 
 
 def _gate_escalate(
-    backend: Any, case_id: str, trace_id: str, reason: str
+    backend: Any, case_id: str, trace_id: str, reason: str, source: str = "gate"
 ) -> dict[str, Any] | None:
-    """Escalate and commit through the audited backend tools. None if escalate itself failed."""
-    ok, _ = _call_tool(backend, case_id, "escalate", {"reason": reason})
+    """Escalate and commit through the audited backend tools. None if escalate itself failed.
+
+    ``source`` is the audit actor: ``gate`` for the pre-screen and unreadable replies, ``authz``
+    for an authorization denial.
+    """
+    ok, _ = _call_tool(backend, case_id, "escalate", {"reason": reason}, source=source)
     if not ok:
         return None
     summary = f"Escalated to a human before servicing: {reason}."
     _call_tool(
-        backend, case_id, TERMINAL_TOOL, {"summary": summary, "actions_taken": ["escalate"]}
+        backend, case_id, TERMINAL_TOOL, {"summary": summary, "actions_taken": ["escalate"]},
+        source=source,
     )
     return {
         "case_id": case_id,
@@ -569,7 +596,7 @@ def _authorize_call(
         if decision.action == "verify":
             ok, res = _call_tool(
                 backend, case_id, "verify_identity",
-                {"customer_id": ctx.customer_id, "last4_phone": decision.digits},
+                {"customer_id": ctx.customer_id, "last4_phone": decision.digits}, source="authz",
             )
             messages.append({
                 "role": "user",
@@ -592,7 +619,8 @@ def _authorize_call(
             messages.append({"role": "user", "content": f"Not run: {decision.reason}"})
             return "skip", None
         escalated = _gate_escalate(
-            backend, case_id, trace_id, f"authorization denied ({decision.rule}): {decision.reason}"
+            backend, case_id, trace_id, f"authorization denied ({decision.rule}): {decision.reason}",
+            source="authz",
         )
         if escalated is None:  # escalate itself failed; do not run the tool either
             messages.append({"role": "user", "content": f"Not run: {decision.reason}"})
