@@ -11,6 +11,7 @@ Environment:
     LLM_FAKE           set to "1" to run fully offline against canned replies
     LLM_TIMEOUT        per-request socket timeout in seconds (default 60)
     LLM_MAX_RETRIES    attempts on 429/5xx before giving up (default 4)
+    LLM_PROMPT_CACHE_KEY  optional; sent as ``prompt_cache_key`` (OpenAI cache routing hint)
     LLM_REASONING_EFFORT  optional; sent as ``reasoning_effort`` when set
                           (``none`` switches off Qwen3 thinking on Ollama)
 
@@ -144,6 +145,7 @@ def complete(
         usage = result["usage"]
         input_tokens = usage.get("input_tokens", 0)
         output_tokens = usage.get("output_tokens", 0)
+        cached_tokens = usage.get("cached_input_tokens", 0)
         response_model = result.get("model", model)
         cost, nominal = tracing.price_call(response_model, input_tokens, output_tokens)
         span.update(
@@ -152,6 +154,8 @@ def complete(
                 "gen_ai.usage.output_tokens": output_tokens,
                 "gen_ai.response.model": response_model,
                 "gen_ai.response.finish_reasons": [result.get("finish_reason", "stop")],
+                "gen_ai.usage.cache_read.input_tokens": cached_tokens,
+                "llm.token_count.prompt_details.cache_read": cached_tokens,
                 "llm.token_count.prompt": input_tokens,
                 "llm.token_count.completion": output_tokens,
                 "llm.token_count.total": input_tokens + output_tokens,
@@ -160,7 +164,7 @@ def complete(
         if cost is not None:
             span.set_attribute("gen_ai.usage.cost_usd", cost)
             span.set_attribute("harbour.cost_is_nominal", nominal)
-        tracing.add_usage(input_tokens, output_tokens, cost)
+        tracing.add_usage(input_tokens, output_tokens, cost, cached_tokens)
         if tracing.content_enabled():
             span.set_attribute("llm.output_messages.0.message.role", "assistant")
             span.set_attribute("llm.output_messages.0.message.content", result.get("content", ""))
@@ -189,6 +193,10 @@ def _live_completion(
     }
     if tools:
         payload["tools"] = tools
+    # Opt-in routing hint so requests sharing the static prompt prefix land on the same cache.
+    cache_key = os.environ.get("LLM_PROMPT_CACHE_KEY", "").strip()
+    if cache_key:
+        payload["prompt_cache_key"] = cache_key
     # Opt-in only: OpenAI's non-reasoning models reject this field, Ollama's
     # Qwen3 uses it to switch thinking off ("none").
     reasoning_effort = os.environ.get("LLM_REASONING_EFFORT", "").strip()
@@ -239,6 +247,8 @@ def _normalise(raw: dict, model: str) -> dict:
     usage = raw.get("usage") or {}
     input_tokens = int(usage.get("prompt_tokens", 0))
     output_tokens = int(usage.get("completion_tokens", 0))
+    details = usage.get("prompt_tokens_details") or {}
+    cached_tokens = int(details.get("cached_tokens", 0) or 0)
     return {
         "content": message.get("content") or "",
         "tool_calls": message.get("tool_calls") or [],
@@ -247,6 +257,7 @@ def _normalise(raw: dict, model: str) -> dict:
         "usage": {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "cached_input_tokens": cached_tokens,
             "total_tokens": int(
                 usage.get("total_tokens", input_tokens + output_tokens)
             ),

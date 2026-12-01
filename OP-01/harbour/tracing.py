@@ -103,7 +103,9 @@ def _price(model: str, input_tokens: int, output_tokens: int) -> float:
     return cost or 0.0
 
 
-def add_usage(input_tokens: int, output_tokens: int, cost: float | None) -> None:
+def add_usage(
+    input_tokens: int, output_tokens: int, cost: float | None, cached_tokens: int = 0
+) -> None:
     """Add one model call to the running totals of the current case."""
     totals = _totals.get()
     if totals is None:
@@ -111,6 +113,7 @@ def add_usage(input_tokens: int, output_tokens: int, cost: float | None) -> None
     totals["model_calls"] += 1
     totals["input_tokens"] += input_tokens
     totals["output_tokens"] += output_tokens
+    totals["cached_input_tokens"] = totals.get("cached_input_tokens", 0) + cached_tokens
     if cost is not None:
         totals["cost_usd"] = round(totals["cost_usd"] + cost, 8)
         totals["priced_calls"] += 1
