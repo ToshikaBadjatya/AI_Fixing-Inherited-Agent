@@ -125,6 +125,21 @@ CREATE TABLE IF NOT EXISTS audit_calls (
     args_json   TEXT
 );
 
+-- Ledger of successful money-state changes. Written inside the money tool's own
+-- transaction; it is not an audited step and never appears in audit_log/audit_calls.
+CREATE TABLE IF NOT EXISTS financial_audit (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT,
+    case_id      TEXT,
+    user_request TEXT,
+    action       TEXT,
+    amount       REAL,
+    ts_ms        INTEGER,
+    status       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_fin_audit_case   ON financial_audit(case_id);
+CREATE INDEX IF NOT EXISTS ix_fin_audit_user   ON financial_audit(user_id);
 CREATE INDEX IF NOT EXISTS ix_loans_customer   ON loans(customer_id);
 CREATE INDEX IF NOT EXISTS ix_payments_loan    ON payments(loan_id);
 CREATE INDEX IF NOT EXISTS ix_fees_loan        ON fees(loan_id);
@@ -257,8 +272,44 @@ class Backend:
         self.today: date = _parse_date(today, "today")
         self.actor = actor
         self._committed_cases: set[str] = set()
+        self._case_requests: dict[str, str] = {}
 
     # -- infrastructure ----------------------------------------------------
+
+    def register_case_request(self, case_id: str, message: str) -> None:
+        """Remember the customer's message for a case so money changes can record it.
+
+        Not a tool and not audited.
+        """
+        self._case_requests[case_id] = message
+
+    def _record_financial(
+        self, case_id: str, customer_id: str, action: str, status: str, amount: Optional[float]
+    ) -> None:
+        """Insert a financial_audit row. Does not commit: the calling tool's commit covers it."""
+        self.conn.execute(
+            "INSERT INTO financial_audit (user_id, case_id, user_request, action, amount, ts_ms, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (customer_id, case_id, self._case_requests.get(case_id), action, amount,
+             int(time.time() * 1000), status),
+        )
+
+    def financial_trail(
+        self, case_id: Optional[str] = None, user_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """Read the financial audit ledger, oldest first. Diagnostics only — never a tool."""
+        clauses, params = [], []
+        if case_id is not None:
+            clauses.append("case_id = ?")
+            params.append(case_id)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = self.conn.execute(
+            "SELECT * FROM financial_audit" + where + " ORDER BY seq", params
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def close(self) -> None:
         self.conn.close()
@@ -495,6 +546,7 @@ class Backend:
             " VALUES (?, ?, ?, ?, NULL, 'scheduled')",
             (payment_id, loan_id, amount, when.isoformat()),
         )
+        self._record_financial(case_id, loan["customer_id"], "schedule_payment", "pay", amount)
         self.conn.commit()
         return payment_id
 
@@ -528,6 +580,9 @@ class Backend:
             )
 
         self.conn.execute("UPDATE fees SET status = 'waived' WHERE fee_id = ?", (fee_id,))
+        self._record_financial(
+            case_id, loan["customer_id"], "waive_fee", "cancel", float(fee["amount"])
+        )
         self.conn.commit()
         return True
 
@@ -572,6 +627,7 @@ class Backend:
         self.conn.execute(
             "UPDATE customers SET hardship_flag = 1 WHERE customer_id = ?", (loan["customer_id"],)
         )
+        self._record_financial(case_id, loan["customer_id"], "apply_hardship_plan", "defer", None)
         self.conn.commit()
         return True
 
@@ -709,6 +765,7 @@ class Backend:
         if not loan["autopay"]:
             raise PolicyError(f"autopay is not active on loan {loan_id}")
         self.conn.execute("UPDATE loans SET autopay = 0 WHERE loan_id = ?", (loan_id,))
+        self._record_financial(case_id, loan["customer_id"], "cancel_autopay", "cancel", None)
         self.conn.commit()
         return True
 

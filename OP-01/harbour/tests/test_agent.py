@@ -440,3 +440,15 @@ def test_default_http_backend_is_seeded_and_thread_local(tmp_path, monkeypatch):
                 assert json.load(response)['summary']=='60'
     finally:
         server.shutdown();server.server_close();thread.join(timeout=3)
+
+
+def test_run_case_registers_customer_request_on_backend():
+    class Registering(StubBackend):
+        registered: dict = {}
+
+        def register_case_request(self, case_id, message):
+            self.registered[case_id] = message
+
+    backend = Registering()
+    agent.run_case(backend, "c_0009", "cu_014", FEE_CASE, loan_id="ln_014")
+    assert backend.registered["c_0009"] == FEE_CASE

@@ -642,6 +642,8 @@ def run_case(
     """
     trace_id = tracing.new_trace()
     tracing.set_case_id(case_id)
+    if hasattr(backend, "register_case_request"):
+        backend.register_case_request(case_id, message)
 
     system_prompt = build_system_prompt(
         today=str(getattr(backend, "today", None) or policy_limits.TODAY)

@@ -667,3 +667,59 @@ def test_schedule_payment_allowed_once_the_scheduled_payment_is_gone(bk: Backend
     loan = _loan_with_scheduled_payment(bk)
     bk.conn.execute("UPDATE payments SET status = 'posted' WHERE payment_id = 'pm_inst'")
     assert bk.schedule_payment(CASE, loan, 5000.0, "2026-10-10").startswith("pm_")
+
+
+# ---------------------------------------------------------------------------
+# financial_audit
+# ---------------------------------------------------------------------------
+
+
+def test_financial_audit_schedule_payment(bk: Backend) -> None:
+    bk.register_case_request(CASE, "please schedule 5000")
+    bk.schedule_payment(CASE, "ln_200", 5000.0, "2026-09-25")
+    (row,) = bk.financial_trail(CASE)
+    assert row["user_id"] == "cu_200"
+    assert row["case_id"] == CASE
+    assert row["user_request"] == "please schedule 5000"
+    assert row["action"] == "schedule_payment"
+    assert row["amount"] == 5000.0
+    assert row["status"] == "pay"
+
+
+def test_financial_audit_waive_fee_records_fee_amount(bk: Backend) -> None:
+    bk.waive_fee(CASE, "fe_100")
+    (row,) = bk.financial_trail(CASE)
+    assert (row["action"], row["amount"], row["status"]) == ("waive_fee", 500.0, "cancel")
+    assert row["user_request"] is None
+
+
+def test_financial_audit_hardship_and_autopay_have_nil_amount(bk: Backend) -> None:
+    bk.apply_hardship_plan(CASE, "ln_200", 3)
+    bk.cancel_autopay(CASE, "ln_100")
+    rows = bk.financial_trail(CASE)
+    assert [(r["action"], r["amount"], r["status"]) for r in rows] == [
+        ("apply_hardship_plan", None, "defer"),
+        ("cancel_autopay", None, "cancel"),
+    ]
+
+
+def test_financial_audit_skips_refused_calls(bk: Backend) -> None:
+    with pytest.raises(PolicyError):
+        bk.schedule_payment(CASE, "ln_100", 5000.0, "2026-09-25")  # unverified
+    with pytest.raises(PolicyError):
+        bk.waive_fee(CASE, "fe_102")  # above ceiling
+    assert bk.financial_trail() == []
+
+
+def test_financial_audit_is_not_an_audited_step(bk: Backend) -> None:
+    bk.register_case_request(CASE, "waive it")
+    bk.waive_fee(CASE, "fe_100")
+    assert [r["tool"] for r in bk.audit_trail(CASE)] == ["waive_fee"]
+    assert [r["tool"] for r in bk.call_trail(CASE)] == ["waive_fee"]
+
+
+def test_financial_trail_scopes_by_case_and_user(bk: Backend) -> None:
+    bk.waive_fee("c_a", "fe_100")
+    bk.cancel_autopay("c_b", "ln_100")
+    assert [r["case_id"] for r in bk.financial_trail("c_a")] == ["c_a"]
+    assert [r["user_id"] for r in bk.financial_trail(user_id="cu_100")] == ["cu_100"]
