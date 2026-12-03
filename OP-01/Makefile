@@ -22,3 +22,4 @@ eval-real:
 
 include eval/regression_net/MakeEval_regression_net.mk
 include eval/deploy_gate/MakeEval_deploy_gate.mk
+include eval/model_drift/MakeEval_model_drift.mk
