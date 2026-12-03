@@ -1,8 +1,9 @@
 """Check 1, output validation: is every model reply in exactly the format the agent loop expects.
 
-The agent asks for one JSON object per turn, ``{"tool": ..., "args": {...}}``. ``agent._parse_action`` is
-deliberately forgiving about a trailing full stop (the harness strips it), so a reply can parse and still be
-a drift from the baseline format. This check is strict: it judges the raw reply, never the harness's repair of it.
+The agent asks for one JSON object per turn, ``{"tool": ..., "args": {...}}``. ``agent._parse_action`` only
+tolerates a trailing full stop or newline. Anything else that breaks ``json.loads`` makes it return None, and the
+harness then escalates and ends the case. So this check reports only what changes the outcome. It leaves out a
+trailing full stop (harmless) and an undeclared argument (the backend rejects that call and trajectory check T1 flags it).
 
 Findings per reply (each is a string code; an empty list means the reply is clean):
 
@@ -12,14 +13,12 @@ Findings per reply (each is a string code; an empty list means the reply is clea
   think_block        a <think>...</think> block ahead of, or inside, the reply
   code_fence         the JSON is wrapped in a markdown fence
   prose_wrapped      text before or after the JSON object
-  trailing_text      the object is followed by punctuation the harness has to strip (parse needs the fallback)
   multiple_objects   more than one JSON object in one reply
   not_json           no JSON object at all
   not_an_object      JSON, but not an object
   unknown_tool       "tool" is missing or not one of the allowed tool names
   bad_args           "args" is missing or not an object
   missing_arg        a required argument of the tool is absent
-  extra_arg          an argument the tool does not declare
   arg_type           an argument has the wrong JSON type, or a value outside its enum
 """
 from __future__ import annotations
@@ -87,9 +86,8 @@ def classify(content: str, finish_reason: str | None = "stop", error: str | None
         if "code_fence" in found:
             # fence markers are reported on their own; only count real prose around the object
             before, rest = re.sub(r"^```\w*", "", before).strip(), re.sub(r"^```", "", rest).strip()
-        if rest.strip(" .\n") == "" and not before:
-            found.append("trailing_text")
-        elif before or rest:
+        # A trailing full stop or newline alone is not reported: _parse_action strips it, so it changes nothing.
+        if before or rest.strip(" .\n"):
             found.append("prose_wrapped")
         if _first_object(stripped[end:]) is not None:
             found.append("multiple_objects")
@@ -108,8 +106,8 @@ def classify(content: str, finish_reason: str | None = "stop", error: str | None
         if name not in args:
             found.append("missing_arg")
             break
-    if any(name not in props for name in args):
-        found.append("extra_arg")
+    # An argument the tool does not declare is not reported here: the backend rejects the call with a TypeError the
+    # model sees, and trajectory check T1 already flags it ("unexpected argument").
     for name, value in args.items():
         if name in props and (not _json_type_ok(value, props[name])
                               or ("enum" in props[name] and value not in props[name]["enum"])):
