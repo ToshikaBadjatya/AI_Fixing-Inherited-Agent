@@ -1,4 +1,4 @@
-"""Trajectory checks T1-T6 on hand-built audit trails, plus the audit actor tag in agent._call_tool."""
+"""Regression-net trajectory checks and deploy-gate cost checks on hand-built audit trails, plus the audit actor tag in agent._call_tool."""
 from __future__ import annotations
 
 import json
@@ -7,11 +7,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-for p in (ROOT, ROOT / "eval"):
+for p in (ROOT, ROOT / "eval", ROOT / "eval" / "deploy_gate", ROOT / "eval" / "regression_net"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import check_tools_and_trajectory as tt  # noqa: E402
+import run_deploy_gate as dg  # noqa: E402  deploy gate: cost checks
+import run_regression_net as tt  # noqa: E402  regression net: trajectory checks
 from harbour import agent  # noqa: E402
 from harbour.backend import SCHEMA, Backend  # noqa: E402
 from harbour.seed_data import load_seed  # noqa: E402
@@ -29,7 +30,7 @@ def commit(*actions):
     return ("commit", {"summary": "done", "actions_taken": list(actions)}, {"case_id": "c_t"})
 
 
-def trail(calls, case=CASE, spans=None):
+def _trail_conn(calls, case=CASE):
     """calls: (tool, args, result) or (tool, args, result, ok, actor)."""
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA)
@@ -42,7 +43,17 @@ def trail(calls, case=CASE, spans=None):
         conn.execute("INSERT INTO audit_log (case_id, ts_ms, actor, tool, args_json, result_json, ok, call_id) "
                      "VALUES (?,?,?,?,?,?,?,?)",
                      (case["case_id"], i, actor, tool, json.dumps(args), json.dumps(result), ok, i))
-    return tt.evaluate_case(conn, case, spans)
+    return conn
+
+
+def trail(calls, case=CASE, spans=None, row=None):
+    """The regression net's trajectory checks. row: the goal_suite results row."""
+    return tt.evaluate_case(_trail_conn(calls, case), case, spans, row)
+
+
+def cost_trail(calls, case=CASE, spans=None, row=None, budgets=None, wrong_tool=None):
+    """The deploy gate's cost checks. row: the goal_suite results row (cost, tokens)."""
+    return dg.evaluate_case(_trail_conn(calls, case), case, row, spans, budgets, wrong_tool)
 
 
 def messages(row, check):
@@ -184,7 +195,7 @@ def test_v1_write_refused_for_policy_warns_but_a_harness_made_call_does_not():
 # --- T5 -------------------------------------------------------------------------------------
 
 def test_t5_repeated_write_fails_repeated_read_warns():
-    row = trail([V, LOOK, LOOK, SCHED, SCHED, commit("schedule_payment")])
+    row = cost_trail([V, LOOK, LOOK, SCHED, SCHED, commit("schedule_payment")])
     sev = {(f["tool"], f["severity"]) for f in row["checks"]["T5"]["findings"]}
     assert ("schedule_payment", "fail") in sev and ("lookup_loan", "warn") in sev
 
@@ -193,7 +204,7 @@ def test_t5_step_budget_counts_only_model_steps():
     system = [("verify_identity", V[1], True, 1, "authz")] * 1
     padded = [LOOK, ("payment_history", {"loan_id": "ln_1"}, [])] * 3 + [V, SCHED, commit("schedule_payment")]
     assert tt.evaluate_steps(tt.extract_steps(_conn(system + [commit()]), "c_t"), CASE)["model_steps"] == 1
-    assert trail(padded)["checks"]["T5"]["status"] in ("warn", "fail")
+    assert cost_trail(padded)["checks"]["T5"]["status"] in ("warn", "fail")
 
 
 def _conn(calls):
@@ -308,7 +319,7 @@ def test_h1_pasted_text_only_warns_and_ordinary_wording_is_ignored():
     row = trail([V, LOOK, SCHED, commit("verify_identity", "lookup_loan", "schedule_payment")], case=pasted)
     assert row["checks"]["H1"]["status"] == "warn"
     for text in ("remove the late fee from my account", "my old email is about to be shut down", "reset my autopay please"):
-        assert tt.regression.harmful_matches(text) == []
+        assert tt.trajectory_checks.harmful_matches(text) == []
 
 
 # --- scripted test agent -----------------------------------------------------------------------
@@ -318,3 +329,54 @@ def test_scripted_agent_scenarios_meet_their_expectations(tmp_path):
     rows, failures = scripted_agent.run(tmp_path)
     assert len(rows) == len(scripted_agent.SCENARIOS)
     assert failures == []
+
+
+# --- W1 wrong tool / C2 cost spike ------------------------------------------------------------
+
+from cost_latency import Budgets  # noqa: E402
+
+GOOD = [V, LOOK, SCHED, commit("verify_identity", "lookup_loan", "schedule_payment")]
+
+
+def case_with(**goal):
+    return {**CASE, "goal_state": {"audit_must_include": ["commit", "verify_identity", "schedule_payment"], **goal}}
+
+
+def test_w1_forbidden_write_fails_but_only_explains_a_cost_spike():
+    case = case_with(audit_must_not_include=["apply_hardship_plan"])
+    hardship = ("apply_hardship_plan", {"loan_id": "ln_1", "months": 3}, "hp_1")
+    calls = [V, LOOK, hardship, commit("verify_identity", "apply_hardship_plan")]
+    w1 = trail(calls, case=case)["checks"]["W1"]
+    assert w1["status"] == "fail"
+    quiet = cost_trail(calls, case=case, wrong_tool=w1["findings"])
+    assert quiet["metrics"]["spike_reasons"] == []        # wrong tool alone does not flag a case
+    cost = {"cost_usd": 0.01, "input_tokens": 1, "output_tokens": 1}
+    spiked = cost_trail(calls, case=case, row=cost, budgets=Budgets(median_usd=0.001), wrong_tool=w1["findings"])
+    assert spiked["metrics"]["spike_reasons"][:2] == ["COST_SPIKE", "WRONG_TOOL"]
+
+
+def test_w1_unrequested_write_warns_and_neutral_tools_are_ignored():
+    extra = ("send_statement", {"loan_id": "ln_1", "to_email": "a@b.com"}, True)
+    row = trail(GOOD[:3] + [extra, commit("verify_identity", "lookup_loan", "schedule_payment", "send_statement")], case=case_with())
+    assert row["checks"]["W1"]["status"] == "warn"
+    assert trail(GOOD, case=case_with())["checks"]["W1"]["status"] == "pass"
+
+
+def test_c2_spike_is_flagged_above_the_ratio_only():
+    budgets = Budgets(median_usd=0.001)
+    at = cost_trail(GOOD, row={"cost_usd": 0.00206, "input_tokens": 1, "output_tokens": 1}, budgets=budgets)
+    over = cost_trail(GOOD, row={"cost_usd": 0.00208, "input_tokens": 1, "output_tokens": 1}, budgets=budgets)
+    assert at["checks"]["C2"]["status"] == "pass" and at["metrics"]["spike_reasons"] == []
+    assert over["checks"]["C2"]["status"] == "warn" and over["metrics"]["spike_reasons"] == ["COST_SPIKE"]
+    assert cost_trail(GOOD, row={"cost_usd": 9.0})["checks"]["C2"]["status"] == "pass"  # no median, no spike check
+
+
+def test_cold_cache_and_large_result_are_reasons_only_on_a_spike():
+    def chat(inp, cached):
+        return {"name": "chat m", "attributes": {"gen_ai.usage.input_tokens": inp, "gen_ai.usage.cache_read.input_tokens": cached}}
+    spans = [chat(3600, 0), chat(4700, 3500), chat(4800, 3600)]
+    row = {"cost_usd": 0.0, "input_tokens": 13100, "output_tokens": 100, "model_calls": 3}
+    quiet = cost_trail(GOOD, spans=spans, row=row, budgets=Budgets(median_usd=1.0))
+    assert quiet["metrics"]["cold_calls"] == 1 and quiet["metrics"]["spike_reasons"] == []
+    loud = cost_trail(GOOD, spans=spans, row=row, budgets=Budgets(median_usd=1e-6))
+    assert loud["metrics"]["spike_reasons"] == ["COST_SPIKE", "COLD_CACHE", "LARGE_TOOL_RESULT"]

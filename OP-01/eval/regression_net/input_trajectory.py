@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parent.parent  # the OP-01 directory; this file is eval/regression_net/input_trajectory.py
 sys.path.insert(0, str(ROOT))
 
 from harbour import gate, policy  # noqa: E402
@@ -105,6 +105,20 @@ def load_spans(trace_file: Path, trace_id: str | None) -> list[dict]:
                 if rec.get("trace_id") == trace_id:
                     out.append(rec)
     return out
+
+
+def load_run(out: Path, cases_path: Path, traces_path: Path) -> tuple[list[dict], dict[str, dict], dict[str, list[dict]]]:
+    """A finished goal_suite run: its results rows, the published cases by id, and each case's trace spans."""
+    cases = {c["case_id"]: c for c in map(json.loads, open(cases_path))}
+    results = json.loads((out / "results.json").read_text())
+    spans = {r["case_id"]: load_spans(traces_path, r.get("trace_id")) for r in results}
+    return results, cases, spans
+
+
+def case_db(result: dict) -> Path:
+    """The kept SQLite database of a goal_suite results row."""
+    db = Path(result["db"])
+    return db if db.is_absolute() else ROOT / db
 
 
 def _digit_runs(text: str) -> list[str]:

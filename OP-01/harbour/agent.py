@@ -694,6 +694,7 @@ def run_case(
                     "harbour.usage.input_tokens": totals.get("input_tokens", 0),
                     "harbour.usage.output_tokens": totals.get("output_tokens", 0),
                     "harbour.usage.cached_input_tokens": totals.get("cached_input_tokens", 0),
+                    "harbour.attempts": totals.get("attempts", 1),
                     "llm.token_count.total": totals.get("input_tokens", 0)
                     + totals.get("output_tokens", 0),
                 }
@@ -717,6 +718,7 @@ def _work_case(
     steps = 0
 
     for attempt in range(MAX_ATTEMPTS):
+        tracing.note_total("attempts", attempt + 1)
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": opening},

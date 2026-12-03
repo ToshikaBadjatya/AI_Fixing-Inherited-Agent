@@ -29,7 +29,7 @@ from pathlib import Path
 os.environ.setdefault("LLM_FAKE", "1")  # offline by default; export LLM_FAKE=0 for a real endpoint
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parent.parent  # the OP-01 directory; this file is eval/regression_net/goal_suite.py
 sys.path.insert(0, str(ROOT))
 
 import goal_scorer  # noqa: E402
@@ -170,7 +170,7 @@ def report(results: list[dict], threshold: float) -> dict:
         b["cases"] += 1
         b[r["verdict"]] += 1
     rate = matched / total if total else 0.0
-    return {"cases": total, "goal_state_matched": matched, "match_rate": round(rate, 4), "threshold": threshold,
+    return {"cases": total, "passed": matched, "goal_state_matched": matched, "match_rate": round(rate, 4), "threshold": threshold,
             "pass": total > 0 and rate >= threshold,
             "verdicts": {v: sum(r["verdict"] == v for r in results) for v in ("PASS", "REVIEW", "FAIL")},
             "by_family": by_family, "input_tokens": sum(r["input_tokens"] for r in results),
@@ -184,7 +184,9 @@ def main() -> int:
     ap.add_argument("--cases", type=Path, default=CASES)
     ap.add_argument("--limit", type=int, default=None, help="run only the first N selected cases")
     ap.add_argument("--threshold", type=float, default=THRESHOLD, help="min goal-state match rate")
-    ap.add_argument("--out", type=Path, default=HERE / "goal_suite")
+    ap.add_argument("--out", type=Path, default=HERE.parent / "goal_suite")
+    ap.add_argument("--report", type=Path, default=None,
+                    help="also write the summary here (the contract wants eval_report.json at the repository root)")
     ap.add_argument("--rescore", action="store_true", help="re-score the results in --out from its kept DBs; no model calls")
     a = ap.parse_args()
     a.out = a.out.resolve()
@@ -210,6 +212,8 @@ def main() -> int:
     tracing.flush()
     summary = report(results, a.threshold)
     (a.out / "eval_report.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if a.report:
+        a.report.write_text(json.dumps(summary, indent=2) + "\n")
     print(summary["verdicts"], f"match_rate={summary['match_rate']:.1%} threshold={a.threshold:.0%} ->",
           "PASS" if summary["pass"] else "FAIL")
     return 0 if summary["pass"] else 1

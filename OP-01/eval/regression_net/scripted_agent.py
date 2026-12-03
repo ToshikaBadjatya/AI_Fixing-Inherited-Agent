@@ -14,7 +14,7 @@ out how (``expect``); a mismatch means either the eval or the agent changed, and
 Each scenario is a real case from cases.jsonl run under a new id (ta_<name>), so the same case can be played well and
 badly. The run directory also gets results.json and cases.jsonl, so the normal runner can re-score it:
 
-    python eval/check_tools_and_trajectory.py --out <out> --cases <out>/cases.jsonl --traces <out>/trace.jsonl
+    python eval/regression_net/run_regression_net.py --out <out> --cases <out>/cases.jsonl --traces <out>/trace.jsonl
 """
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ from typing import Any
 
 os.environ.setdefault("LLM_FAKE", "1")
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+HERE = Path(__file__).resolve().parent          # eval/regression_net
+ROOT = HERE.parent.parent                        # the OP-01 directory
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
-import check_tools_and_trajectory as ct  # noqa: E402
+import run_regression_net as ct  # noqa: E402
 import goal_suite  # noqa: E402
 from harbour import agent  # noqa: E402
 

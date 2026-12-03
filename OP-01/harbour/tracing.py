@@ -119,6 +119,13 @@ def add_usage(
         totals["priced_calls"] += 1
 
 
+def note_total(key: str, value: Any) -> None:
+    """Record an extra per-case figure (for example the attempt count) next to the usage totals."""
+    totals = _totals.get()
+    if totals is not None:
+        totals[key] = value
+
+
 def usage_totals() -> dict[str, Any]:
     """Totals for the current case: calls, tokens and cost."""
     totals = _totals.get() or {}
