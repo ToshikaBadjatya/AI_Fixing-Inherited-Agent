@@ -444,7 +444,7 @@ def _call_tool(
 
 
 def _gate_enabled() -> bool:
-    return os.environ.get("HARBOUR_GATE", "0").strip().lower() in {"1", "true", "yes", "on"}
+    return os.environ.get("HARBOUR_GATE", "1").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _gate_context(backend: Any, customer_id: str) -> dict[str, list[str]]:

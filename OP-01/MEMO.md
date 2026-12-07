@@ -38,12 +38,12 @@ In the repository now (effect not yet summarised here):
 - Pre-gate that hands out-of-scope cases to a person (`harbour/gate.py`).
 - Authorization check before each tool call (`harbour/authz.py`).
 - Token usage and cost recorded per model call and totalled per case (`harbour/llm.py`, `harbour/tracing.py`).
-- Regression net to validate cases against policies, inputs, trajectory and outputs 
-- Deploy gate to validate against cost, latency and flag the cases which cross the latency 2.07x of latecy, primary in the case of repeated calls and wrong tools selected
-- Model gate to verify on everytime the model is changed to flag the drift
-- Prompt caching on the system prompt to reduce the overall input token cost 
-- Updated system prompt for escalte scenario, avoid retries and date related fixes 
-- Add additional check on backend functional to check validation before task execution.
+- Regression net validate cases against policies, inputs, trajectory and outputs 
+- Deploy gate that rejects on critical regressions, safety failures, a pass rate below 90%, wasted or repeated calls, or p95 latency above 17.7 s. Cases spending more than 2.07x the run's median are flagged with likely causes (such as a wrong tool or a repeated call); 
+- Model gate to compare a candidate model with the current one on reply format, tool use and final outcome, and block the change on drift. It is run manually when a model change is considered.
+- Prompt caching: the fixed part of the system prompt comes first so the provider can reuse it. This lowers billed input cost, not the number of tokens, and the contract's cost figure is still priced at the uncached rate.
+- Updated system prompt for escalate scenario, avoid retries and date related fixes 
+- Backend checks before execution: payments, fee waivers and hardship plans require a verified customer, and a new payment is refused while one is already scheduled. 
 
 ## 6. Success Criteria
 
