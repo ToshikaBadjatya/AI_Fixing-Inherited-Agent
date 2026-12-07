@@ -1,0 +1,6 @@
+# prices.yaml plus the local Ollama model. Pass to the checker with --prices.
+# Qwen3:latest is priced at the Qwen3 8B rate: Fireworks via pricepertoken.com, page updated 5 December 2026, retrieved 7 December 2026.
+# Not yet confirmed by the reviewers. See EXPERIMENT_LOG.md.
+gpt-4.1-mini-2025-04-14: {input: 0.40, output: 1.60}
+gpt-5-mini-2025-08-07: {input: 0.25, output: 2.00}
+"Qwen3:latest": {input: 0.20, output: 0.20}

@@ -56,6 +56,8 @@ _totals: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
 MODEL_PRICES: dict[str, tuple[float, float]] = {
     "gpt-4.1-mini-2025-04-14": (0.40, 1.60),
     "gpt-5-mini-2025-08-07": (0.25, 2.00),
+    # Local Ollama model, priced at a public hosted rate for Qwen3 8B (EXPERIMENT_LOG.md).
+    "Qwen3:latest": (0.20, 0.20),
 }
 
 

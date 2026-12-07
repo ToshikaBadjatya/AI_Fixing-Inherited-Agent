@@ -2,8 +2,18 @@
 # and evaluates what the agent did (eval/regression_net/MakeEval_regression_net.mk). Deploying is a separate, deliberate
 # step: `make deploy-gate` (eval/deploy_gate/MakeEval_deploy_gate.mk) runs regression -> deploy and decides Deploy or Reject.
 # Writes results/results.json, results/eval_report.json (also ./eval_report.json) and results/regression_*.json; the
-# deploy gate adds results/deploy_*.json. Uses LLM_BASE_URL / LLM_API_KEY / LLM_MODEL when LLM_FAKE=0; defaults to the
-# offline fake model. Exits non-zero when the goal-suite pass rate is below THRESHOLD.
+# deploy gate adds results/deploy_*.json. Calls the real model at LLM_BASE_URL (default: Qwen3 on local Ollama);
+# `make eval-fake` runs offline. Exits non-zero when the goal-suite pass rate is below THRESHOLD.
+
+# Same local defaults as scripts/reproduce.sh. Anything already set (for example by the contract checker) wins.
+export LLM_FAKE ?= 0
+ifndef LLM_BASE_URL
+export LLM_REASONING_EFFORT ?= none
+endif
+export LLM_BASE_URL ?= http://localhost:11434/v1
+export LLM_API_KEY ?= ollama
+export LLM_MODEL ?= Qwen3:latest
+
 PYTHON ?= python3
 RESULTS ?= results
 THRESHOLD ?= 0.9
