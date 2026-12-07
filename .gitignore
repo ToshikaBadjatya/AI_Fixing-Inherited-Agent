@@ -5,3 +5,4 @@ traces/
 .venv/
 .env
 .DS_Store
+submission.yaml
