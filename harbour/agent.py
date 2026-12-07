@@ -120,7 +120,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "raise_dispute",
-        "description": "Open a dispute against a specific payment.",
+        "description": "Open a dispute against a specific payment. Needs no identity verification: call it directly, without verify_identity.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -133,7 +133,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "close_dispute",
-        "description": "Close a dispute with outcome 'upheld' or 'rejected'.",
+        "description": "Close a dispute with outcome 'upheld' or 'rejected'. 'upheld' means the customer's complaint is accepted. 'rejected' means it is not accepted, including when the customer withdraws it or says the charge was correct or authorised. If the outcome is 'rejected', call escalate after closing, then commit. Needs no identity verification: call it directly, without verify_identity.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -281,6 +281,12 @@ WHERE ARGUMENT VALUES COME FROM. Every argument must be copied from one of these
   or email).
 - The output of an earlier tool call for this customer (for example customer_email from
   lookup_loan, ids from payment_history). Read the result before choosing the next call.
+DO NOT INVENT DIGITS. last4_phone must be four digits the customer wrote as the end of their
+mobile number. Never use a placeholder such as 0000 or 1234, and never take digits from a payment,
+loan or dispute id, an amount or a date. If the customer gave no such digits, do not call
+verify_identity: if the action needs verification, call escalate; if it does not (raising or
+closing a dispute), call that tool directly.
+
 After a tool succeeds, build the next call from its output. Do not repeat a call that already
 succeeded (a verify_identity that returned true is not called again).
 

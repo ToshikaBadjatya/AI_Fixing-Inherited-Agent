@@ -32,6 +32,10 @@ MAX_CORRECTIONS = 1
 # Tools that always run: they hand over or end the case and touch no customer data.
 ALWAYS_ALLOWED = frozenset({"escalate", "commit"})
 
+# Dispute tools bypass this layer entirely: no identity, subject or record-ownership check.
+# The backend still enforces the dispute rules (window, one open dispute per payment, open -> closed).
+NO_AUTH_TOOLS = frozenset({"raise_dispute", "close_dispute"})
+
 # Tools whose ``customer_id`` argument must be this case's customer.
 SUBJECT_TOOLS = frozenset({"verify_identity", "update_contact", "request_document"})
 
@@ -138,6 +142,8 @@ def authorize(backend: Any, ctx: AuthContext, tool: str, args: dict[str, Any]) -
     """Read the database and decide. Never writes, never raises on odd arguments."""
     if tool in ALWAYS_ALLOWED:
         return Decision("allow", "always_allowed")
+    if tool in NO_AUTH_TOOLS:
+        return Decision("allow", "dispute_no_auth")
     if not hasattr(backend, "conn"):  # a test double with no database: nothing to check against
         return Decision("allow", "no_database")
     args = args if isinstance(args, dict) else {}
