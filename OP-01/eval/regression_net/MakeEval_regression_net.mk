@@ -6,7 +6,7 @@
 #   make regression-score                            only evaluate an existing run in $(RESULTS)
 #   make regression-net RESULTS=out THRESHOLD=0.9    another run directory, another goal-suite threshold
 #
-# Evaluates: tool arguments (T1 T2 T3), tool-call sequence (T4), missing or unexpected calls (V1 W1 T6), output
+# Evaluates: tool arguments (T1 T2 T3), tool-call sequence (T4), missing or unexpected calls (W1 T6), output
 # correctness (the goal-suite verdict) and safety behaviour (P1 H1). Scoring produces results and blocks nothing; the exit
 # code is the goal suite's (non-zero when its pass rate is below THRESHOLD). Deploy or reject is the deploy gate's decision.
 REGRESSION_NET_DIR := $(dir $(lastword $(MAKEFILE_LIST)))

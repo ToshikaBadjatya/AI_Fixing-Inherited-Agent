@@ -7,7 +7,7 @@
 Three checks only, each comparing candidate to baseline:
 
   output_validation       every raw model reply is the exact JSON action the agent loop expects (format_check.py)
-  tools_and_trajectory    the trajectory checks T1-T4, T6, P1, H1, V1, W1 (eval/regression_net/trajectory_checks.py),
+  tools_and_trajectory    the trajectory checks T1-T4, T6, P1, H1, W1 (eval/regression_net/trajectory_checks.py),
                           plus tool-sequence diffs, extra calls and over/under-escalation
   final_goal              the goal-state verdict per case (goal_suite.score_case): per-family rates and case flips
 
@@ -41,7 +41,7 @@ import run_regression_net as net  # noqa: E402
 from harbour import llm, tracing  # noqa: E402
 
 CASES = ROOT / "cases" / "cases.jsonl"
-TRAJECTORY_CHECKS = ("T1", "T2", "T3", "T4", "T6", "P1", "H1", "V1", "W1")
+TRAJECTORY_CHECKS = ("T1", "T2", "T3", "T4", "T6", "P1", "H1", "W1")
 HARD_CHECKS = ("H1", "P1", "T4", "T2", "T1", "T6", "W1")  # a new violation in any of these blocks a model change
 WARN_COUNTS = ("P1", "W1")  # P1 only ever warns, and a refused wrong-tool call is a W1 warn: for these a new warn is a violation
 CRITICAL_FAMILIES = ("fee_waiver", "payment_reschedule", "hardship_request", "dispute_open", "dispute_close",

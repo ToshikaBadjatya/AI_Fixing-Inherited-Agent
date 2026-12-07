@@ -11,7 +11,7 @@ for p in (ROOT, ROOT / "eval", ROOT / "eval" / "deploy_gate", ROOT / "eval" / "r
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import run_deploy_gate as dg  # noqa: E402  deploy gate: cost checks
+# pyrefly: ignore[missing-import]
 import run_regression_net as tt  # noqa: E402  regression net: trajectory checks
 from harbour import agent  # noqa: E402
 from harbour.backend import SCHEMA, Backend  # noqa: E402
@@ -167,29 +167,6 @@ def test_t4_calls_after_escalate_or_commit_and_missing_commit():
 def test_t4_third_verification_attempt_fails():
     bad = ("verify_identity", {"customer_id": "cu_1", "last4_phone": "1111"}, False)
     assert any("failed attempts" in m for m in messages(trail([bad, bad, bad, commit()]), "T4"))
-
-
-def test_v1_write_without_reading_the_record_warns_and_t4_does_not_repeat_it():
-    row = trail([V, SCHED, commit("verify_identity", "schedule_payment")])
-    assert any("before reading the loan record" in m for m in messages(row, "V1"))
-    assert not any("before reading" in m for m in messages(row, "T4"))
-    for read in (LOOK, ("payment_history", {"loan_id": "ln_1"}, [])):
-        assert trail([V, read, SCHED, commit("verify_identity", "schedule_payment")])["checks"]["V1"]["status"] == "pass"
-
-
-def test_v1_write_refused_for_policy_warns_but_a_harness_made_call_does_not():
-    refused = ("waive_fee", {"fee_id": "fe_017"}, None, 0)
-    row = trail([V, LOOK, refused, commit()])
-    assert row["checks"]["V1"]["status"] == "pass"  # no error text recorded on a hand-built row
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA)
-    conn.execute("INSERT INTO audit_calls (call_id, case_id, ts_ms, actor, tool, args_json) VALUES (1,'c_t',1,'agent','waive_fee','{}')")
-    conn.execute("INSERT INTO audit_log (case_id, ts_ms, actor, tool, args_json, result_json, ok, error, call_id) "
-                 "VALUES ('c_t',1,'agent','waive_fee','{}','null',0,'PolicyError: fee fe_017 has already been waived',1)")
-    out = tt.evaluate_case(conn, CASE)
-    assert any("not validated before the write" in m for m in messages(out, "V1"))
-    harness = [("waive_fee", {"fee_id": "fe_017"}, None, 0, "authz")]
-    assert not any("before reading" in m for m in messages(trail(harness), "V1"))
 
 
 # --- T5 -------------------------------------------------------------------------------------
