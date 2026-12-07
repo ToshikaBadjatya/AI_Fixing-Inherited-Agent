@@ -13,7 +13,6 @@ Requires Python 3.11+. Only `httpx`, `fastapi`, `uvicorn`, `pyyaml` at runtime (
 ## Run it against your service
 
 ```
-cd references/OP-01
 python -m venv .venv && . .venv/bin/activate
 pip install -r contract_check/requirements.txt
 export UPSTREAM_API_KEY=...          # the real provider key; only the gateway ever sees it
@@ -146,7 +145,7 @@ forwarded untouched.
 ## Tests
 
 ```
-python -m pytest references/OP-01/contract_check/tests
+python -m pytest contract_check/tests
 ```
 
 `tests/example_service.py` is a small contract-compliant service (one tool, one model,

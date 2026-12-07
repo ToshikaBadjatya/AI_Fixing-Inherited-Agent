@@ -1,8 +1,24 @@
+
 __pycache__/
 *.pyc
-*.db
-traces/
+.pytest_cache/
 .venv/
 .env
 .DS_Store
+.playwright-mcp/
 submission.yaml
+
+# Local databases and traces
+*.db
+traces/
+
+# Scratch eval runs
+results2/
+results_*/
+results/dbs/
+/eval_report.json
+
+# Submission evidence must be committed, even when it is a database or a trace
+!results/traces/
+!results/raw/**/traces/
+!results/raw/**/*.db

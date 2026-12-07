@@ -1,16 +1,39 @@
-# References
+# Ship the Thing You Inherited
 
-What Deployment.inc publishes so candidates don't pay for it, and its honest status today.
+**Status: Harbour is here.** The service, its backend, the fourteen tools, the servicing policy and the production contract are published and tested. The case set is published. What stays private is what decides your grade.
 
-**[`HARBOUR.md`](HARBOUR.md)** describes the shared environment behind problems 01–04: a synthetic loan-servicing agent, its backend and 14 tools, a servicing policy, 240 authored cases with exact expected end states, a deliberately thin starter eval suite, and a partial trace export. It is built and its tests pass. Its synthetic data is inspectable by every participant and by coding tools; authorship does not establish resistance to automated solutions.
+| Item | Status |
+|---|---|
+| `harbour/` — the service, backend, 14 tools, `policy.md`, seed data | **published, offline tests included** |
+| `contract.md` and `contract_check/` — the ten machine-checked items, a fault-injecting gateway, an OTLP collector and a conformance runner | **published, tested** |
+| `cases/cases.jsonl` — 180 cases with exact expected end states | **published** |
+| `eval/` — the starter eval suite you inherit | **published** |
+| 60 held-out cases | never published |
+| the four deterministic gateway regression modes | published in contract_check |
+| our defect detectors | never published |
+| the current starter reference measurements | CALIBRATION.md |
 
-| Folder | Problem | Here now | Still to publish | Never published |
-|---|---|---|---|---|
-| [`OP-01/`](OP-01/) | Ship the Thing You Inherited | **Harbour itself (offline tests included), 180 cases, the starter eval suite, the production contract and its checker** | the `[CALIBRATE]` thresholds from our own measured run | 60 held-out cases, the gateway regression pack, our defect detectors |
-| [`OP-02/`](OP-02/) | The Deprecation Notice | **Harbour, in `../OP-01/harbour/`** | the retiring configuration, 180 published equivalence cases, our measured reference | 60 held-out cases, the deliberately degraded third configuration |
-| [`OP-03/`](OP-03/) | Ten Times Cheaper | **Harbour, in `../OP-01/harbour/`** | the shipped agent's measured cost, quality, policy violations and p95 | 60 held-out cases |
-| [`OP-04/`](OP-04/) | Judge Without Ground Truth | `trajectory.schema.json`, `score.py` (the exact scorer we run, with tests) | labelled development trajectories, unlabelled held-out trajectories | the hidden set |
-| [`OP-05/`](OP-05/) | Ask the Policy Book | `grader.py`, `rubric.md` (judge prompts verbatim), both schemas, the corpus builder, example questions | the IndiaFinBench-derived question sets and the source URL manifest | hidden questions, role probes, the update pack |
-| [`OP-06/`](OP-06/) | Triage the Inbox | the response schema, `grader.py`, the published baseline | the ABCD-derived splits and the authored noisy slice | the paraphrased test split and the hostile pack |
+## Running it
 
-Every completed reference run carries a `manifest.json` validating against [`reference.schema.json`](reference.schema.json), next to `raw/` with unmodified harness outputs. You may reuse these instead of re-running them; if you re-run one, include your raw outputs in the private submission.
+```bash
+python -m harbour.seed_data --out harbour/seed.json      # regenerate seed data (deterministic)
+LLM_FAKE=1 python -m harbour.service                     # start on :8080 with no API key
+curl -s localhost:8080/healthz
+python -m pytest harbour/tests -q                        # offline runtime tests
+```
+
+`LLM_FAKE=1` runs the agent against canned deterministic responses, so you can drive a full case with no
+model access at all. Point `LLM_BASE_URL` at a real gateway when you want the genuine thing; `llm.py` is
+the only outbound path, so whatever sits in front of that URL sees every call.
+
+## What we grade, and what we do not
+
+We read artefacts your run **emits as data**: the append-only `audit_log`, the trace export, the gateway
+ledger, and your own eval reports. We never grade a number your process reports about its own
+correctness, cost or coverage. That is why the audit log is written by the tool layer rather than by the
+agent — the agent cannot tell us what it did, only do it.
+
+## A note on the shipped agent
+
+It works on the happy path. The team that wrote it left. The starter eval suite is green. Read all three
+of those facts as evidence rather than reassurance.

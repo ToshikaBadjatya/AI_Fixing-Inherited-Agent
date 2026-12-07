@@ -105,4 +105,4 @@ Every number is computed from artefacts your process emitted as data. Nothing yo
 | [cases/cases.jsonl](cases/cases.jsonl) | The 180 published cases with exact `goal_state`. |
 | [goal_scorer.py](goal_scorer.py) | End-state match scoring against `goal_state`. |
 | [scripts/reproduce.sh](scripts/reproduce.sh) | The entry point they run to start your service. |
-| [../HARBOUR.md](../HARBOUR.md) | Description of the shared Harbour environment. |
+| [HARBOUR.md](HARBOUR.md) | Description of the shared Harbour environment. |
