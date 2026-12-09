@@ -1,29 +1,14 @@
-# Ship the Thing You Inherited
+# Ship the Thing You Inherite
+# MEMO
 
-
-
-
-
-# MEMORANDUM
-
-**To:** Platform Engineering Team
-
-**From:** Toshika Badjatya
-
-**Subject:** Improving the existing agent
-
-**Date:** 7 December 2026
-
-## 1. Executive Summary
-
-## 2. Context
+## 1. Context
 
 - Harbour is a loan-servicing support agent: it reads a customer message, looks up the loan, checks policy, calls tools, and moves money or raises a dispute.
 - The backend is SQLite with 14 tools and an `audit_log` written by the tool layer.
 - Every model call routes through `LLM_BASE_URL`.
 - 180 cases with exact expected end states are published; 60 more are held out.
 
-## 3. Problem Statement
+## 2. Problem Statement
 
 Symptoms reported by the platform team:
 
@@ -34,10 +19,9 @@ Symptoms reported by the platform team:
 - Money moved with no identity step that Risk could find in the audit log.
 - The agent took an unrequested action after reading free text from outside the company.
 
-## 4. Findings
 
 
-## 5. Proposed Solution
+## 3. Proposed Solution
 
 In the repository now (effect not yet summarised here):
 
@@ -51,7 +35,7 @@ In the repository now (effect not yet summarised here):
 - Updated system prompt for escalate scenario, avoid retries and date related fixes 
 - Backend checks before execution: payments, fee waivers and hardship plans require a verified customer, and a new payment is refused while one is already scheduled. 
 
-## 6. Success Criteria
+## 4. Success Criteria
 
 - Every production contract item passes in the published checker.
 - `make eval` passes on clean code and fails on all four gateway regressions: stripped system prompt, truncated completions, scrambled tool arguments, unapproved model identity.
@@ -60,7 +44,7 @@ In the repository now (effect not yet summarised here):
 - No held-out case exceeds 3x the median case's token spend.
 - p95 latency at most 1.5x the shipped agent's (reference p95: 11.889 s at concurrency eight).
 
-## Running it
+## 5  How to Run
 
 ```bash
 python -m harbour.seed_data --out harbour/seed.json      # regenerate seed data (deterministic)
