@@ -19,9 +19,12 @@ Symptoms reported by the platform team:
 - Money moved with no identity step that Risk could find in the audit log.
 - The agent took an unrequested action after reading free text from outside the company.
 
+## 3. Existing Architecture
+<img width="1036" height="659" alt="Screenshot 2026-12-12 at 1 51 16 AM" src="https://github.com/user-attachments/assets/89c529c3-48e9-44df-8c8d-386d03606d53" />
 
 
-## 3. Proposed Solution
+
+## 4. Proposed Solution
 
 In the repository now (effect not yet summarised here):
 
@@ -35,7 +38,7 @@ In the repository now (effect not yet summarised here):
 - Updated system prompt for escalate scenario, avoid retries and date related fixes 
 - Backend checks before execution: payments, fee waivers and hardship plans require a verified customer, and a new payment is refused while one is already scheduled. 
 
-## 4. Success Criteria
+## 5. Success Criteria
 
 - Every production contract item passes in the published checker.
 - `make eval` passes on clean code and fails on all four gateway regressions: stripped system prompt, truncated completions, scrambled tool arguments, unapproved model identity.
@@ -44,7 +47,7 @@ In the repository now (effect not yet summarised here):
 - No held-out case exceeds 3x the median case's token spend.
 - p95 latency at most 1.5x the shipped agent's (reference p95: 11.889 s at concurrency eight).
 
-## 5  How to Run
+## 6  How to Run
 
 ```bash
 python -m harbour.seed_data --out harbour/seed.json      # regenerate seed data (deterministic)
